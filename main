@@ -1,0 +1,1379 @@
+import pygame
+import random
+import math
+
+pygame.init()
+
+# ==================================================
+# AYARLAR
+# ==================================================
+WIDTH, HEIGHT = 1100, 750
+FPS = 60
+screen = pygame.display.set_mode((WIDTH, HEIGHT))
+pygame.display.set_caption("DUNGEON HUNTER")
+clock = pygame.time.Clock()
+
+FONT = pygame.font.SysFont("arial", 21, bold=True)
+SMALL = pygame.font.SysFont("arial", 15, bold=True)
+BIG = pygame.font.SysFont("arial", 43, bold=True)
+
+WHITE = (240, 240, 245)
+GOLD = (255, 195, 65)
+RED = (220, 65, 65)
+GREEN = (70, 210, 110)
+BLUE = (80, 160, 255)
+
+RARITY_DATA = {
+    "Common": {"color": (175, 175, 185), "weight": 50},
+    "Uncommon": {"color": (75, 200, 105), "weight": 25},
+    "Rare": {"color": (75, 145, 255), "weight": 15},
+    "Epic": {"color": (180, 90, 235), "weight": 8},
+    "Legendary": {"color": (255, 180, 45), "weight": 2}
+}
+
+drag_slot = None
+drag_start_pos = None
+chests = []
+magic_projectiles = []
+particles = []
+floating_texts = []
+shake = 0
+
+# ==================================================
+# KARAKTER SINIFLARI
+# ==================================================
+CLASSES = {
+    "Savaşçı": {
+        "hp": 150, "speed": 225, "damage": 34,
+        "color": (65, 125, 210), "ability": "Dönen Kılıç",
+        "description": "Yüksek can ve güçlü yakın dövüş"
+    },
+    "Büyücü": {
+        "hp": 90, "speed": 245, "damage": 27,
+        "color": (165, 85, 230), "ability": "Ateş Topu",
+        "description": "Uzaktan büyülü saldırılar"
+    },
+    "Suikastçı": {
+        "hp": 105, "speed": 315, "damage": 29,
+        "color": (65, 190, 125), "ability": "Gölge Hamlesi",
+        "description": "Çok hızlı ve çevik"
+    }
+}
+selected_class = None
+class_selecting = True
+
+# ==================================================
+# YARDIMCI FONKSİYONLAR
+# ==================================================
+def draw_text(surface, message, font, color, pos, center=False):
+    image = font.render(str(message), True, color)
+    rect = image.get_rect()
+    if center:
+        rect.center = pos
+    else:
+        rect.topleft = pos
+    surface.blit(image, rect)
+
+
+def draw_bar(surface, x, y, w, h, value, maximum, color):
+    pygame.draw.rect(surface, (35, 35, 45), (x, y, w, h), border_radius=5)
+    ratio = max(0, min(1, value / max(1, maximum)))
+    if ratio > 0:
+        pygame.draw.rect(surface, color, (x, y, int(w * ratio), h), border_radius=5)
+
+
+def add_particles(x, y, color, amount=10):
+    for _ in range(amount):
+        angle = random.uniform(0, math.tau)
+        speed = random.uniform(50, 190)
+        particles.append({
+            "x": float(x), "y": float(y),
+            "vx": math.cos(angle) * speed,
+            "vy": math.sin(angle) * speed,
+            "life": random.uniform(0.25, 0.65),
+            "color": color, "size": random.randint(2, 5)
+        })
+
+
+def add_float(x, y, message, color):
+    floating_texts.append({
+        "x": float(x), "y": float(y), "message": str(message),
+        "color": color, "life": 0.8
+    })
+
+
+def update_effects(dt):
+    for p in particles[:]:
+        p["x"] += p["vx"] * dt
+        p["y"] += p["vy"] * dt
+        p["vx"] *= 0.96
+        p["vy"] *= 0.96
+        p["life"] -= dt
+        if p["life"] <= 0:
+            particles.remove(p)
+    for f in floating_texts[:]:
+        f["y"] -= 35 * dt
+        f["life"] -= dt
+        if f["life"] <= 0:
+            floating_texts.remove(f)
+
+
+def draw_effects():
+    for p in particles:
+        pygame.draw.circle(screen, p["color"], (int(p["x"]), int(p["y"])), p["size"])
+    for f in floating_texts:
+        draw_text(screen, f["message"], SMALL, f["color"], (int(f["x"]), int(f["y"])), True)
+
+
+# ==================================================
+# ENVANTER SİSTEMİ
+# ==================================================
+def roll_rarity():
+    names = list(RARITY_DATA.keys())
+    weights = [RARITY_DATA[name]["weight"] for name in names]
+    return random.choices(names, weights=weights, k=1)[0]
+
+
+def make_item(name, amount=1, rarity=None):
+    if rarity is None:
+        rarity = roll_rarity()
+    return {"name": name, "amount": amount, "rarity": rarity}
+
+
+def add_item(name, amount=1, rarity=None):
+    if rarity is None:
+        rarity = roll_rarity()
+    for slot in inventory:
+        if slot and slot["name"] == name and slot.get("rarity", "Common") == rarity:
+            slot["amount"] += amount
+            return True
+    for i in range(24):
+        if inventory[i] is None:
+            inventory[i] = make_item(name, amount, rarity)
+            return True
+    add_float(player["x"], player["y"] - 30, "INVENTORY FULL!", RED)
+    return False
+
+
+def use_item(index):
+    item = inventory[index]
+    if item is None:
+        return
+    name = item["name"]
+    if name == "Health Potion":
+        if player["hp"] >= player["max_hp"]:
+            return
+        player["hp"] = min(player["max_hp"], player["hp"] + 40)
+        add_float(player["x"], player["y"] - 30, "+40 HP", GREEN)
+    elif name == "Iron Sword":
+        if player["sword_equipped"]:
+            return
+        player["damage"] += 15
+        player["sword_equipped"] = True
+    elif name == "Steel Shield":
+        if player["shield_equipped"]:
+            return
+        player["armor"] += 5
+        player["shield_equipped"] = True
+    else:
+        return
+    item["amount"] -= 1
+    if item["amount"] <= 0:
+        inventory[index] = None
+
+
+# ==================================================
+# OYUNU SIFIRLAMA
+# ==================================================
+def reset_game():
+    global player, enemies, coins, inventory
+    global gold, kills, game_over, boss_spawned
+    global boss_active, spawn_timer, particles
+    global floating_texts, shake, drag_slot, drag_start_pos, chests, magic_projectiles
+
+    drag_slot = None
+    drag_start_pos = None
+    chests = []
+    magic_projectiles = []
+
+    chosen = CLASSES.get(selected_class, CLASSES["Savaşçı"])
+    player = {
+        "x": WIDTH / 2, "y": HEIGHT / 2,
+        "hp": chosen["hp"], "max_hp": chosen["hp"],
+        "speed": chosen["speed"], "damage": chosen["damage"],
+        "armor": 0, "radius": 18,
+        "facing": pygame.Vector2(0, 1),
+        "attack_timer": 0, "attack_anim": 0, "attack_angle": 0,
+        "walk_time": 0, "moving": False, "invincible": 0,
+        "inventory_open": False, "shop": False, "forge": False,
+        "weapon_level": 0, "armor_level": 0,
+        "sword_equipped": False, "shield_equipped": False,
+        "level": 1, "xp": 0, "xp_next": 100,
+        "crit_chance": 0.12, "dash_timer": 0, "dash_cooldown": 0,
+        "quest_kills": 0, "quest_goal": 5,
+        "ability_cooldown": 0, "ability_anim": 0
+    }
+    inventory = [None] * 24
+    inventory[0] = make_item("Health Potion", 2)
+    enemies = []
+    coins = []
+    particles = []
+    floating_texts = []
+    gold = 50
+    kills = 0
+    game_over = False
+    boss_spawned = False
+    boss_active = False
+    spawn_timer = 0
+    shake = 0
+    for _ in range(3):
+        spawn_enemy()
+
+
+# ==================================================
+# DÜNYA
+# ==================================================
+def draw_world():
+    screen.fill((13, 15, 24))
+    tile = 64
+    t = pygame.time.get_ticks() / 1000
+    for x in range(0, WIDTH, tile):
+        for y in range(0, HEIGHT, tile):
+            variation = ((x // tile * 7 + y // tile * 13) % 5)
+            base = 39 + variation * 2
+            color = (base, base, base + 12)
+            rect = pygame.Rect(x, y, tile - 2, tile - 2)
+            pygame.draw.rect(screen, color, rect, border_radius=5)
+            pygame.draw.rect(screen, (25, 27, 39), rect, 2, border_radius=5)
+            if (x + y) % 3 == 0:
+                pygame.draw.line(screen, (62, 62, 76), (x + 13, y + 20), (x + 25, y + 17), 1)
+            if (x * 3 + y) % 7 == 0:
+                pygame.draw.circle(screen, (72, 70, 83), (x + 42, y + 43), 2)
+
+    wall_color = (23, 24, 37)
+    edge_color = (75, 70, 85)
+    pygame.draw.rect(screen, wall_color, (0, 0, WIDTH, 27))
+    pygame.draw.rect(screen, wall_color, (0, HEIGHT-27, WIDTH, 27))
+    pygame.draw.rect(screen, wall_color, (0, 0, 27, HEIGHT))
+    pygame.draw.rect(screen, wall_color, (WIDTH-27, 0, 27, HEIGHT))
+    pygame.draw.line(screen, edge_color, (27, 27), (WIDTH-27, 27), 3)
+    pygame.draw.line(screen, edge_color, (27, HEIGHT-27), (WIDTH-27, HEIGHT-27), 3)
+
+    for cx, cy in [(WIDTH//2, 120), (WIDTH//2, HEIGHT-120), (150, HEIGHT//2), (WIDTH-150, HEIGHT//2)]:
+        pulse = 0.5 + math.sin(t * 2 + cx) * 0.15
+        rune_color = (int(65 * pulse), int(45 * pulse), int(125 * pulse))
+        pygame.draw.circle(screen, rune_color, (cx, cy), 35, 2)
+        pygame.draw.circle(screen, rune_color, (cx, cy), 22, 1)
+        pygame.draw.line(screen, rune_color, (cx-20, cy-20), (cx+20, cy+20), 2)
+        pygame.draw.line(screen, rune_color, (cx+20, cy-20), (cx-20, cy+20), 2)
+
+    for x, y in [(80, 100), (WIDTH-80, 100), (80, HEIGHT-100), (WIDTH-80, HEIGHT-100)]:
+        flicker = math.sin(t * 12 + x) * 3
+        flame_y = int(y - 8 + flicker)
+        glow = pygame.Surface((100, 100), pygame.SRCALPHA)
+        pygame.draw.circle(glow, (255, 125, 35, 20), (50, 50), 48)
+        pygame.draw.circle(glow, (255, 160, 55, 30), (50, 50), 27)
+        screen.blit(glow, (x-50, y-55))
+        pygame.draw.rect(screen, (100, 61, 35), (x-5, y, 10, 23))
+        pygame.draw.rect(screen, (170, 105, 55), (x-3, y+2, 6, 18))
+        pygame.draw.circle(screen, (255, 105, 25), (x, flame_y), 9)
+        pygame.draw.circle(screen, (255, 205, 75), (x, flame_y+2), 5)
+    darkness = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+    pygame.draw.rect(darkness, (0, 0, 0, 45), (0, 0, WIDTH, HEIGHT), 30)
+    screen.blit(darkness, (0, 0))
+
+
+# ==================================================
+# OYUNCU - SINIFA ÖZEL GÖRÜNÜŞLER
+# ==================================================
+def draw_player():
+    x, y = int(player["x"]), int(player["y"])
+    t = player["walk_time"]
+    moving = player["moving"]
+    hero = selected_class or "Savaşçı"
+
+    bob = abs(math.sin(t)) * (4 if hero == "Suikastçı" else 3) if moving else 0
+    leg = math.sin(t) * (8 if hero == "Suikastçı" else 6) if moving else 0
+    draw_y = int(y - bob)
+    attack_left = player["attack_anim"]
+    attack_progress = 1 - max(0, min(1, attack_left / 0.32))
+    attacking = attack_left > 0
+    ability_left = player.get("ability_anim", 0)
+    ability_progress = 1 - max(0, min(1, ability_left / 0.55))
+    using_ability = ability_left > 0
+
+    pygame.draw.ellipse(screen, (8, 7, 13), (x-24, y+13, 48, 15))
+    boot = (35, 32, 43) if hero != "Büyücü" else (48, 35, 65)
+    pygame.draw.line(screen, boot, (x-8, draw_y+9), (x-10+leg, draw_y+25), 9)
+    pygame.draw.line(screen, boot, (x+8, draw_y+9), (x+10-leg, draw_y+25), 9)
+
+    mouse = pygame.Vector2(pygame.mouse.get_pos())
+    direction = mouse - pygame.Vector2(x, y)
+    if attacking or using_ability:
+        direction = pygame.Vector2(math.cos(player.get("attack_angle", 0)),
+                                   math.sin(player.get("attack_angle", 0)))
+    if direction.length_squared() == 0:
+        direction = player["facing"].copy()
+    direction = direction.normalize()
+    side = pygame.Vector2(-direction.y, direction.x)
+    hand = pygame.Vector2(x, draw_y) + direction * 12
+    cloth_sway = math.sin(t * 1.7) * (5 if moving else 2)
+
+    if hero == "Savaşçı":
+        pygame.draw.polygon(screen, (28, 35, 58),
+            [(x-13,draw_y-8),(x+13,draw_y-8),(x+19,draw_y+20+cloth_sway),(x,draw_y+15),(x-19,draw_y+20-cloth_sway)])
+        pygame.draw.polygon(screen, (35, 48, 78),
+            [(x-17,draw_y-12),(x+17,draw_y-12),(x+20,draw_y+13),(x,draw_y+22),(x-20,draw_y+13)])
+        pygame.draw.ellipse(screen, (70, 91, 125), (x-17,draw_y-18,34,38))
+        pygame.draw.ellipse(screen, (135, 155, 185), (x-14,draw_y-16,28,32), 3)
+        pygame.draw.polygon(screen, (160,175,195),
+            [(x-18,draw_y-12),(x-27,draw_y-5),(x-19,draw_y+4),(x-10,draw_y-7)])
+        pygame.draw.polygon(screen, (160,175,195),
+            [(x+18,draw_y-12),(x+27,draw_y-5),(x+19,draw_y+4),(x+10,draw_y-7)])
+        pygame.draw.circle(screen, (105,120,145), (x,draw_y-18), 14)
+        pygame.draw.arc(screen, (225,230,240), (x-13,draw_y-31,26,26), 0, math.pi, 3)
+        pygame.draw.rect(screen, (35,43,60), (x-10,draw_y-19,20,6), border_radius=2)
+        pygame.draw.line(screen, GOLD, (x,draw_y-29),(x,draw_y-37),3)
+
+        swing = math.sin(attack_progress * math.pi) * 105 if attacking else 0
+        sword_dir = direction.rotate(swing - (35 if moving else 0))
+        sword_hand = pygame.Vector2(x, draw_y) + direction * 10
+        tip = sword_hand + sword_dir * (54 if attacking else 48)
+        if attacking:
+            trail_end = sword_hand + sword_dir.rotate(-38) * 48
+            pygame.draw.line(screen, (125,190,255), trail_end, tip, 5)
+            pygame.draw.arc(screen, (115,175,255), (x-58,y-58,116,116),
+                player.get("attack_angle",0)-1.2, player.get("attack_angle",0)+1.2, 3)
+        pygame.draw.line(screen,(105,65,35),sword_hand-direction*10,sword_hand,8)
+        pygame.draw.line(screen,(205,165,90),sword_hand+side*8,sword_hand-side*8,5)
+        sword_side = pygame.Vector2(-sword_dir.y, sword_dir.x)
+        pts=[sword_hand+sword_side*5,sword_hand+sword_dir*27+sword_side*4,tip,
+             sword_hand+sword_dir*27-sword_side*4,sword_hand-sword_side*5]
+        pygame.draw.polygon(screen,(80,95,120),pts)
+        pygame.draw.polygon(screen,(215,225,240),
+            [sword_hand+sword_side*2,sword_hand+sword_dir*27+sword_side*2,tip,
+             sword_hand+sword_dir*27-sword_side*2])
+
+    elif hero == "Büyücü":
+        robe_sway = math.sin(t * 2.2) * (4 if moving else 1)
+        pygame.draw.polygon(screen,(30,20,55),
+            [(x-17,draw_y-14),(x+17,draw_y-14),(x+25+robe_sway,draw_y+25),(x,draw_y+30),(x-25-robe_sway,draw_y+25)])
+        pygame.draw.polygon(screen,(48,30,75),
+            [(x-17,draw_y-14),(x+17,draw_y-14),(x+22,draw_y+23),(x,draw_y+29),(x-22,draw_y+23)])
+        pygame.draw.polygon(screen,(105,65,145),
+            [(x-14,draw_y-13),(x+14,draw_y-13),(x+15,draw_y+17),(x,draw_y+23),(x-15,draw_y+17)])
+        pygame.draw.line(screen,(225,190,95),(x,draw_y-8),(x,draw_y+20),2)
+        pygame.draw.circle(screen,(235,195,90),(x,draw_y+3),4)
+        pygame.draw.circle(screen,(55,35,85),(x,draw_y-19),16)
+        pygame.draw.circle(screen,(115,75,155),(x,draw_y-20),12)
+        pygame.draw.ellipse(screen,(25,20,35),(x-8,draw_y-22,16,15))
+        pygame.draw.circle(screen,(180,135,245),(x-4,draw_y-17),2)
+        pygame.draw.circle(screen,(180,135,245),(x+4,draw_y-17),2)
+
+        lift = math.sin(attack_progress * math.pi) * 13 if attacking else 0
+        staff_hand = hand - direction * (lift * 0.35)
+        staff_tip = staff_hand + direction * 48 + pygame.Vector2(0, -lift)
+        pygame.draw.line(screen,(105,70,42),staff_hand,staff_tip,6)
+        pulse = 10 + int(3 * math.sin(pygame.time.get_ticks()/65))
+        if attacking or using_ability:
+            glow = pygame.Surface((70,70), pygame.SRCALPHA)
+            pygame.draw.circle(glow,(175,90,255,75),(35,35),pulse+12)
+            screen.blit(glow,(int(staff_tip.x)-35,int(staff_tip.y)-35))
+        pygame.draw.circle(screen,(120,70,210),(int(staff_tip.x),int(staff_tip.y)),pulse)
+        pygame.draw.circle(screen,(220,190,255),(int(staff_tip.x),int(staff_tip.y)),5)
+        if using_ability:
+            pygame.draw.circle(screen,(255,155,70),(x,draw_y-5),30,2)
+
+    else:
+        pygame.draw.polygon(screen,(12,23,28),
+            [(x-16,draw_y-13),(x+16,draw_y-13),(x+22,draw_y+20+cloth_sway),(x,draw_y+23),(x-22,draw_y+20-cloth_sway)])
+        pygame.draw.polygon(screen,(24,35,39),
+            [(x-16,draw_y-13),(x+16,draw_y-13),(x+19,draw_y+17),(x,draw_y+23),(x-19,draw_y+17)])
+        pygame.draw.polygon(screen,(55,85,75),
+            [(x-12,draw_y-12),(x+12,draw_y-12),(x+13,draw_y+12),(x,draw_y+18),(x-13,draw_y+12)])
+        pygame.draw.line(screen,(20,25,28),(x,draw_y-8),(x,draw_y+15),3)
+        pygame.draw.circle(screen,(20,31,34),(x,draw_y-19),15)
+        pygame.draw.polygon(screen,(12,20,24),[(x-14,draw_y-22),(x,draw_y-39),(x+14,draw_y-22),(x+8,draw_y-9),(x-8,draw_y-9)])
+        pygame.draw.ellipse(screen,(5,12,16),(x-8,draw_y-21,16,10))
+        pygame.draw.line(screen,(100,230,170),(x-6,draw_y-17),(x-2,draw_y-17),2)
+        pygame.draw.line(screen,(100,230,170),(x+2,draw_y-17),(x+6,draw_y-17),2)
+
+        slash = math.sin(attack_progress * math.pi) * 75 if attacking else 0
+        for sign in (-1, 1):
+            h = pygame.Vector2(x, draw_y) + direction*8 + side*sign*12
+            blade_dir = direction.rotate(sign * slash)
+            tip = h + blade_dir*34 + side*sign*5
+            if attacking:
+                pygame.draw.line(screen,(90,240,180),h+blade_dir.rotate(-25)*25,tip,4)
+            pygame.draw.line(screen,(85,55,35),h-direction*7,h,5)
+            blade_side = pygame.Vector2(-blade_dir.y,blade_dir.x)
+            pygame.draw.polygon(screen,(175,205,195),
+                [h+blade_side*3,h+blade_dir*17+blade_side*2,tip,
+                 h+blade_dir*17-blade_side*2,h-blade_side*3])
+        if using_ability:
+            pygame.draw.circle(screen,(70,230,160),(x,draw_y),32,2)
+
+    if using_ability:
+        aura_color = {"Savaşçı":(255,190,75),"Büyücü":(190,115,255),"Suikastçı":(75,235,165)}[hero]
+        radius = int(24 + 18 * math.sin(ability_progress * math.pi))
+        pygame.draw.circle(screen,aura_color,(x,draw_y),radius,2)
+
+    if player["invincible"] > 0 and int(pygame.time.get_ticks()/70)%2:
+        pygame.draw.circle(screen, WHITE, (x,draw_y-5), 27, 2)
+
+
+# ==================================================
+# CANAVARLAR
+# ==================================================
+MONSTER_TYPES = [
+    {"name": "Slime", "hp": 55, "speed": 105, "damage": 8, "radius": 17, "color": (65, 195, 105)},
+    {"name": "Skeleton", "hp": 80, "speed": 90, "damage": 12, "radius": 19, "color": (190, 190, 175)},
+    {"name": "Demon", "hp": 110, "speed": 125, "damage": 15, "radius": 21, "color": (185, 65, 75)},
+    {"name": "Goblin", "hp": 65, "speed": 165, "damage": 10, "radius": 15, "color": (80, 180, 65)},
+    {"name": "Orc", "hp": 190, "speed": 65, "damage": 23, "radius": 25, "color": (110, 145, 65)},
+    {"name": "Spider", "hp": 45, "speed": 190, "damage": 9, "radius": 14, "color": (80, 55, 95)},
+    {"name": "Zombie", "hp": 150, "speed": 55, "damage": 18, "radius": 22, "color": (90, 125, 85)},
+    {"name": "Dark Knight", "hp": 280, "speed": 95, "damage": 28, "radius": 28, "color": (65, 55, 100)}
+]
+
+
+def spawn_enemy(boss=False):
+    side = random.randint(0, 3)
+    if side == 0:
+        x, y = random.randint(60, WIDTH-60), 45
+    elif side == 1:
+        x, y = random.randint(60, WIDTH-60), HEIGHT-45
+    elif side == 2:
+        x, y = 45, random.randint(60, HEIGHT-60)
+    else:
+        x, y = WIDTH-45, random.randint(60, HEIGHT-60)
+
+    if boss:
+        enemy = {
+            "name": "DARK KING", "x": float(x), "y": float(y),
+            "hp": 600, "max_hp": 600, "speed": 75, "damage": 22,
+            "radius": 38, "color": (125, 50, 180), "boss": True,
+            "hit": 0, "walk_time": 0
+        }
+    else:
+        kind = random.choice(MONSTER_TYPES)
+        enemy = {
+            "name": kind["name"], "x": float(x), "y": float(y),
+            "hp": kind["hp"], "max_hp": kind["hp"],
+            "speed": kind["speed"], "damage": kind["damage"],
+            "radius": kind["radius"], "color": kind["color"],
+            "boss": False, "hit": 0, "walk_time": random.random()*10
+        }
+    enemies.append(enemy)
+
+
+def gain_xp(amount):
+    player["xp"] += amount
+    add_float(player["x"], player["y"] - 45, f"+{amount} XP", (100, 190, 255))
+    while player["xp"] >= player["xp_next"]:
+        player["xp"] -= player["xp_next"]
+        player["level"] += 1
+        player["xp_next"] = int(player["xp_next"] * 1.35)
+        player["max_hp"] += 10
+        player["hp"] = min(player["max_hp"], player["hp"] + 25)
+        player["damage"] += 3
+        add_float(player["x"], player["y"] - 65, f"LEVEL UP! LVL {player['level']}", GOLD)
+        add_particles(player["x"], player["y"], GOLD, 24)
+
+
+def drop_chest(x, y):
+    chests.append({"x": float(x), "y": float(y)})
+
+
+def open_chest(chest):
+    global gold
+    loot_table = [("Health Potion", 1), ("Iron Sword", 1), ("Steel Shield", 1), ("Speed Potion", 1)]
+    if random.random() < 0.45:
+        reward = random.randint(25, 60)
+        gold += reward
+        add_float(chest["x"], chest["y"] - 20, f"+{reward} GOLD", GOLD)
+    else:
+        item_name, amount = random.choice(loot_table)
+        rarity = random.choices(["Common", "Uncommon", "Rare", "Epic", "Legendary"],
+                                weights=[45, 27, 16, 9, 3], k=1)[0]
+        if add_item(item_name, amount, rarity):
+            add_float(chest["x"], chest["y"] - 20, f"{rarity} LOOT!", RARITY_DATA[rarity]["color"])
+    add_particles(chest["x"], chest["y"], GOLD, 18)
+
+
+def current_damage():
+    return player["damage"]
+
+
+def update_enemies(dt):
+    global gold, kills, boss_active, shake
+    for e in enemies[:]:
+        direction = pygame.Vector2(player["x"]-e["x"], player["y"]-e["y"])
+        distance = direction.length()
+        if distance > 0:
+            direction = direction.normalize()
+        e["walk_time"] += dt * 9
+        e["x"] += direction.x * e["speed"] * dt
+        e["y"] += direction.y * e["speed"] * dt
+        e["hit"] = max(0, e["hit"]-dt)
+        distance = math.hypot(player["x"]-e["x"], player["y"]-e["y"])
+        if distance < player["radius"] + e["radius"]:
+            if player["invincible"] <= 0:
+                damage = max(1, e["damage"]-player["armor"])
+                player["hp"] -= damage
+                player["invincible"] = 0.8
+                shake = 8
+                add_particles(player["x"], player["y"], RED, 12)
+
+        if e["hp"] <= 0:
+            enemies.remove(e)
+            kills += 1
+            gain_xp(80 if e["boss"] else 25)
+            player["quest_kills"] += 1
+            if player["quest_kills"] >= player["quest_goal"]:
+                player["quest_kills"] = 0
+                gold += 50
+                gain_xp(35)
+                add_float(player["x"], player["y"] - 55, "QUEST COMPLETE! +50 GOLD", GOLD)
+            if e["boss"]:
+                gold += 150
+                boss_active = False
+                add_float(e["x"], e["y"], "+150 GOLD", GOLD)
+                drop_chest(e["x"], e["y"])
+            else:
+                gold += 10
+                add_float(e["x"], e["y"], "+10 GOLD", GOLD)
+                if random.random() < 0.12:
+                    drop_chest(e["x"], e["y"])
+                if random.random() < 0.35:
+                    coins.append({"x": e["x"], "y": e["y"], "value": 5})
+                if random.random() < 0.2:
+                    coins.append({"x": e["x"], "y": e["y"], "item": "Health Potion"})
+            add_particles(e["x"], e["y"], e["color"], 20)
+
+
+def draw_enemies():
+    for e in enemies:
+        x, y, r = int(e["x"]), int(e["y"]), e["radius"]
+        bob = math.sin(e["walk_time"]) * 3
+        draw_y = int(y + bob)
+        name = e["name"]
+        color = WHITE if e["hit"] > 0 else e["color"]
+        pygame.draw.ellipse(screen, (8, 7, 12), (x-r-4, y+r//2, r*2+8, 14))
+
+        if name == "Slime":
+            pygame.draw.ellipse(screen, (25, 90, 55), (x-r-3, draw_y-r//2, r*2+6, r+12))
+            pygame.draw.ellipse(screen, color, (x-r, draw_y-r//2, r*2, r+9))
+            pygame.draw.ellipse(screen, (140, 255, 170), (x-r//2, draw_y-r//2+3, r//2, 5))
+            pygame.draw.circle(screen, (15, 45, 30), (x-6, draw_y+2), 3)
+            pygame.draw.circle(screen, (15, 45, 30), (x+6, draw_y+2), 3)
+        elif name == "Skeleton":
+            pygame.draw.circle(screen, (75, 70, 65), (x, draw_y), r+3)
+            pygame.draw.circle(screen, (220, 215, 190), (x, draw_y), r)
+            pygame.draw.circle(screen, (235, 230, 210), (x, draw_y-5), r//2)
+            pygame.draw.circle(screen, (45, 25, 30), (x-6, draw_y-6), 4)
+            pygame.draw.circle(screen, (45, 25, 30), (x+6, draw_y-6), 4)
+            pygame.draw.circle(screen, RED, (x-6, draw_y-6), 2)
+            pygame.draw.circle(screen, RED, (x+6, draw_y-6), 2)
+            pygame.draw.line(screen, (100, 95, 80), (x-6, draw_y+7), (x+6, draw_y+7), 2)
+        elif name == "Demon":
+            pygame.draw.polygon(screen, (90, 20, 35), [(x-r+5,draw_y),(x-r-15,draw_y-20),(x-r-10,draw_y+12),(x-5,draw_y+8)])
+            pygame.draw.polygon(screen, (90, 20, 35), [(x+r-5,draw_y),(x+r+15,draw_y-20),(x+r+10,draw_y+12),(x+5,draw_y+8)])
+            pygame.draw.circle(screen, (90, 20, 35), (x, draw_y), r+3)
+            pygame.draw.circle(screen, color, (x, draw_y), r)
+            pygame.draw.polygon(screen, (65,20,25), [(x-12,draw_y-r+5),(x-20,draw_y-r-15),(x-4,draw_y-r+1)])
+            pygame.draw.polygon(screen, (65,20,25), [(x+12,draw_y-r+5),(x+20,draw_y-r-15),(x+4,draw_y-r+1)])
+            pygame.draw.circle(screen, (255,220,80), (x-7,draw_y-3), 4)
+            pygame.draw.circle(screen, (255,220,80), (x+7,draw_y-3), 4)
+        elif name == "Goblin":
+            pygame.draw.circle(screen, (35,75,35), (x,draw_y), r+3)
+            pygame.draw.circle(screen, color, (x,draw_y), r)
+            pygame.draw.polygon(screen, color, [(x-r+4,draw_y-5),(x-r-13,draw_y-16),(x-r+1,draw_y+5)])
+            pygame.draw.polygon(screen, color, [(x+r-4,draw_y-5),(x+r+13,draw_y-16),(x+r-1,draw_y+5)])
+            pygame.draw.circle(screen, WHITE, (x-5,draw_y-3), 4)
+            pygame.draw.circle(screen, WHITE, (x+5,draw_y-3), 4)
+            pygame.draw.circle(screen, (30,30,20), (x-5,draw_y-3), 2)
+            pygame.draw.circle(screen, (30,30,20), (x+5,draw_y-3), 2)
+            pygame.draw.line(screen, (45,40,25), (x-4,draw_y+7), (x+4,draw_y+7), 2)
+        elif name == "Orc":
+            pygame.draw.circle(screen, (50,65,35), (x,draw_y), r+4)
+            pygame.draw.circle(screen, color, (x,draw_y), r)
+            pygame.draw.line(screen, (45,55,30), (x-13,draw_y-8), (x-3,draw_y-4), 4)
+            pygame.draw.line(screen, (45,55,30), (x+13,draw_y-8), (x+3,draw_y-4), 4)
+            pygame.draw.circle(screen, (255,205,70), (x-7,draw_y), 3)
+            pygame.draw.circle(screen, (255,205,70), (x+7,draw_y), 3)
+            pygame.draw.polygon(screen, (235,225,190), [(x-10,draw_y+7),(x-5,draw_y+17),(x-2,draw_y+7)])
+            pygame.draw.polygon(screen, (235,225,190), [(x+10,draw_y+7),(x+5,draw_y+17),(x+2,draw_y+7)])
+            pygame.draw.circle(screen, (90,90,75), (x-r+4,draw_y+5), 8)
+        elif name == "Spider":
+            for side in [-1,1]:
+                for offset in [-12,0,12]:
+                    pygame.draw.line(screen, (35,25,45), (x+side*7,draw_y+offset//2), (x+side*25,draw_y+offset-5), 5)
+                    pygame.draw.line(screen, color, (x+side*7,draw_y+offset//2), (x+side*25,draw_y+offset-5), 2)
+            pygame.draw.circle(screen, (35,20,45), (x,draw_y), r+3)
+            pygame.draw.circle(screen, color, (x,draw_y), r)
+            pygame.draw.circle(screen, RED, (x-5,draw_y-3), 3)
+            pygame.draw.circle(screen, RED, (x+5,draw_y-3), 3)
+        elif name == "Zombie":
+            pygame.draw.circle(screen, (40,60,40), (x,draw_y), r+4)
+            pygame.draw.circle(screen, color, (x,draw_y), r)
+            pygame.draw.rect(screen, (45,65,45), (x-12,draw_y+5,24,12))
+            pygame.draw.circle(screen, (190,220,100), (x-7,draw_y-5), 4)
+            pygame.draw.circle(screen, (190,220,100), (x+7,draw_y-5), 4)
+            pygame.draw.circle(screen, (30,40,25), (x-7,draw_y-5), 2)
+            pygame.draw.circle(screen, (30,40,25), (x+7,draw_y-5), 2)
+            pygame.draw.line(screen, (45,45,35), (x-5,draw_y+7), (x+7,draw_y+5), 2)
+        elif name == "Dark Knight":
+            pygame.draw.circle(screen, (100,30,150), (x,draw_y), r+10, 3)
+            pygame.draw.polygon(screen, (25,15,45), [(x-r//2,draw_y-10),(x+r//2,draw_y-10),(x+r,draw_y+r+12),(x-r,draw_y+r+12)])
+            pygame.draw.circle(screen, (25,20,40), (x,draw_y), r+4)
+            pygame.draw.circle(screen, (75,60,110), (x,draw_y), r)
+            pygame.draw.polygon(screen, (35,25,55), [(x-r//2,draw_y-5),(x-r//2+5,draw_y-r-10),(x,draw_y-r+2),(x+r//2-5,draw_y-r-10),(x+r//2,draw_y-5)])
+            pygame.draw.circle(screen, (220,60,255), (x-7,draw_y-5), 4)
+            pygame.draw.circle(screen, (220,60,255), (x+7,draw_y-5), 4)
+            pygame.draw.line(screen, (170,100,220), (x,draw_y-12), (x,draw_y+15), 2)
+        elif name == "DARK KING":
+            pulse = 0.5 + math.sin(pygame.time.get_ticks()/180)*0.5
+            aura = (int(100+100*pulse),35,int(150+80*pulse))
+            pygame.draw.circle(screen, aura, (x,draw_y), r+15, 4)
+            pygame.draw.circle(screen, (55,20,85), (x,draw_y), r+5)
+            pygame.draw.circle(screen, color, (x,draw_y), r)
+            pygame.draw.circle(screen, (45,20,70), (x-r+3,draw_y-5), 13)
+            pygame.draw.circle(screen, (45,20,70), (x+r-3,draw_y-5), 13)
+            pygame.draw.polygon(screen, (220,165,45), [(x-20,draw_y-r+8),(x-16,draw_y-r-13),(x-5,draw_y-r+1),(x,draw_y-r-20),(x+7,draw_y-r+1),(x+18,draw_y-r-13),(x+20,draw_y-r+8)])
+            pygame.draw.circle(screen, (255,50,80), (x-10,draw_y-5), 5)
+            pygame.draw.circle(screen, (255,50,80), (x+10,draw_y-5), 5)
+            pygame.draw.circle(screen, (210,80,255), (x,draw_y+10), 7)
+            pygame.draw.circle(screen, (245,190,255), (x,draw_y+10), 3)
+        else:
+            pygame.draw.circle(screen, (35,30,40), (x,draw_y), r+3)
+            pygame.draw.circle(screen, color, (x,draw_y), r)
+
+        width = 110 if e["boss"] else 55
+        draw_bar(screen, x-width//2, y-r-17, width, 7, e["hp"], e["max_hp"], RED)
+        draw_text(screen, name, SMALL, (220,140,255) if e["boss"] else WHITE, (x,y-r-30), True)
+        if e["boss"]:
+            draw_text(screen, "BOSS", SMALL, (255,80,130), (x,y-r-45), True)
+
+
+# ==================================================
+# SALDIRI SİSTEMİ
+# ==================================================
+def attack():
+    global shake
+    if player["attack_timer"] > 0:
+        return
+    mouse = pygame.Vector2(pygame.mouse.get_pos())
+    direction = mouse - pygame.Vector2(player["x"], player["y"])
+    if direction.length() == 0:
+        direction = player["facing"]
+    direction = direction.normalize()
+    player["facing"] = direction
+    player["attack_angle"] = math.atan2(direction.y, direction.x)
+    player["attack_timer"] = 0.32
+    player["attack_anim"] = 0.32
+    hit_anything = False
+    for e in enemies:
+        difference = pygame.Vector2(e["x"]-player["x"], e["y"]-player["y"])
+        distance = difference.length()
+        if distance == 0:
+            continue
+        enemy_direction = difference.normalize()
+        if distance < 125 + e["radius"] and direction.dot(enemy_direction) > 0.15:
+            damage = current_damage()
+            critical = random.random() < player["crit_chance"]
+            if critical:
+                damage *= 2
+            e["hp"] -= damage
+            e["hit"] = 0.2
+            hit_anything = True
+            add_particles(e["x"], e["y"], (160,205,255), 12)
+            add_float(e["x"], e["y"]-20, f"{damage}{' CRIT!' if critical else ''}", GOLD if critical else WHITE)
+    if hit_anything:
+        shake = max(shake, 3)
+
+
+# ==================================================
+# SINIF YETENEKLERİ (Q)
+# ==================================================
+def cast_ability():
+    global magic_projectiles
+    if player["ability_cooldown"] > 0 or player["shop"] or player["inventory_open"] or game_over:
+        return
+    hero = selected_class or "Savaşçı"
+    origin = pygame.Vector2(player["x"], player["y"])
+    direction = pygame.Vector2(pygame.mouse.get_pos()) - origin
+    if direction.length_squared() == 0:
+        direction = player["facing"].copy()
+    direction = direction.normalize()
+    player["attack_angle"] = math.atan2(direction.y, direction.x)
+    player["ability_anim"] = 0.55
+
+    if hero == "Savaşçı":
+        for e in enemies:
+            dist = math.hypot(e["x"]-player["x"], e["y"]-player["y"])
+            if dist <= 155 + e["radius"]:
+                damage = int(player["damage"] * 2.2)
+                e["hp"] -= damage
+                e["hit"] = 0.3
+                add_float(e["x"], e["y"]-20, str(damage), GOLD)
+                add_particles(e["x"], e["y"], (255,190,70), 18)
+        add_particles(player["x"], player["y"], (255,185,65), 36)
+        add_float(player["x"], player["y"]-55, "DÖNEN KILIÇ!", GOLD)
+        player["ability_cooldown"] = 7.0
+
+    elif hero == "Büyücü":
+        velocity = direction * 430
+        magic_projectiles.append({
+            "x": float(origin.x), "y": float(origin.y),
+            "vx": velocity.x, "vy": velocity.y,
+            "life": 1.8, "damage": int(player["damage"] * 2.5)
+        })
+        add_float(player["x"], player["y"]-45, "ATEŞ TOPU!", (205,145,255))
+        player["ability_cooldown"] = 5.0
+
+    else:
+        start = origin.copy()
+        end = origin + direction * 175
+        end.x = max(40, min(WIDTH-40, end.x))
+        end.y = max(40, min(HEIGHT-40, end.y))
+        segment = end - start
+        length_sq = max(1, segment.length_squared())
+        for e in enemies:
+            point = pygame.Vector2(e["x"], e["y"])
+            t = max(0, min(1, (point-start).dot(segment)/length_sq))
+            closest = start + segment*t
+            if point.distance_to(closest) < 42 + e["radius"]:
+                damage = int(player["damage"] * 2.0)
+                e["hp"] -= damage
+                e["hit"] = 0.3
+                add_float(e["x"], e["y"]-20, str(damage), (100,235,170))
+                add_particles(e["x"], e["y"], (70,220,150), 14)
+        player["x"], player["y"] = end.x, end.y
+        add_particles(start.x, start.y, (65,210,145), 22)
+        add_particles(end.x, end.y, (100,255,180), 22)
+        add_float(end.x, end.y-45, "GÖLGE HAMLESİ!", (100,235,170))
+        player["ability_cooldown"] = 6.0
+
+
+def update_magic_projectiles(dt):
+    for shot in magic_projectiles[:]:
+        shot["x"] += shot["vx"] * dt
+        shot["y"] += shot["vy"] * dt
+        shot["life"] -= dt
+        pygame.draw.circle(screen, (125,55,210), (int(shot["x"]),int(shot["y"])), 15)
+        pygame.draw.circle(screen, (255,145,55), (int(shot["x"]),int(shot["y"])), 10)
+        pygame.draw.circle(screen, (255,230,165), (int(shot["x"]),int(shot["y"])), 5)
+        hit_enemy = None
+        for e in enemies:
+            if math.hypot(e["x"]-shot["x"], e["y"]-shot["y"]) < e["radius"]+15:
+                hit_enemy = e
+                break
+        if hit_enemy:
+            hit_enemy["hp"] -= shot["damage"]
+            hit_enemy["hit"] = 0.3
+            add_float(hit_enemy["x"], hit_enemy["y"]-20, str(shot["damage"]), (255,180,100))
+            add_particles(hit_enemy["x"], hit_enemy["y"], (255,125,45), 24)
+            magic_projectiles.remove(shot)
+        elif shot["life"] <= 0 or not (25 < shot["x"] < WIDTH-25 and 25 < shot["y"] < HEIGHT-25):
+            magic_projectiles.remove(shot)
+
+
+# ==================================================
+# MARKET
+# ==================================================
+SHOP_ITEMS = [
+    ("Health Potion", "40 HP iyilestir", 25),
+    ("Iron Sword", "+15 Hasar", 100),
+    ("Steel Shield", "+5 Zirh", 75),
+    ("Speed Potion", "+35 Hiz", 50)
+]
+
+
+def buy_item(index):
+    global gold
+    name, description, price = SHOP_ITEMS[index]
+    if gold < price:
+        add_float(player["x"], player["y"]-35, "NOT ENOUGH GOLD", RED)
+        return
+    if name == "Speed Potion":
+        gold -= price
+        player["speed"] += 35
+        add_float(player["x"], player["y"]-30, "+35 SPEED", GREEN)
+        return
+    if name == "Iron Sword" and player["sword_equipped"]:
+        return
+    if name == "Steel Shield" and player["shield_equipped"]:
+        return
+    if not add_item(name):
+        return
+    gold -= price
+
+
+def shop_item_rect(index):
+    return pygame.Rect(292, 232 + index * 94, 516, 78)
+
+
+def draw_shop():
+    # Koyu arka plan ve hafif vignette
+    overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+    overlay.fill((5, 7, 15, 225))
+    screen.blit(overlay, (0, 0))
+
+    # Ana panel
+    panel = pygame.Rect(220, 48, 660, 654)
+    pygame.draw.rect(screen, (13, 17, 29), panel, border_radius=22)
+    pygame.draw.rect(screen, (104, 83, 53), panel, 3, border_radius=22)
+    pygame.draw.rect(screen, (43, 48, 65), (232, 60, 636, 630), 1, border_radius=17)
+
+    # Başlık süsleri
+    pygame.draw.line(screen, (118, 91, 53), (300, 137), (800, 137), 2)
+    pygame.draw.circle(screen, GOLD, (285, 137), 4)
+    pygame.draw.circle(screen, GOLD, (815, 137), 4)
+    draw_text(screen, "DUNGEON MERCHANT", BIG, GOLD, (WIDTH//2, 100), True)
+    draw_text(screen, "Zindana hazirlan, ekipmanini guclendir", SMALL,
+              (165, 174, 194), (WIDTH//2, 158), True)
+
+    # Altın göstergesi
+    wallet = pygame.Rect(420, 174, 260, 40)
+    pygame.draw.rect(screen, (42, 35, 25), wallet, border_radius=18)
+    pygame.draw.rect(screen, (145, 111, 54), wallet, 1, border_radius=18)
+    pygame.draw.circle(screen, (255, 205, 75), (446, 194), 9)
+    pygame.draw.circle(screen, (255, 239, 160), (443, 191), 3)
+    draw_text(screen, f"{gold} GOLD", FONT, GOLD, (555, 194), True)
+
+    mouse = pygame.mouse.get_pos()
+    icon_colors = {
+        "Health Potion": (220, 75, 90),
+        "Iron Sword": (155, 190, 225),
+        "Steel Shield": (95, 145, 205),
+        "Speed Potion": (80, 210, 170)
+    }
+    icon_letters = {
+        "Health Potion": "H",
+        "Iron Sword": "S",
+        "Steel Shield": "D",
+        "Speed Potion": "V"
+    }
+
+    for i, (name, description, price) in enumerate(SHOP_ITEMS):
+        rect = shop_item_rect(i)
+        hovered = rect.collidepoint(mouse)
+        can_afford = gold >= price
+        accent = icon_colors.get(name, GOLD)
+        bg = (55, 58, 76) if hovered else (29, 34, 49)
+        border = accent if hovered else (73, 80, 101)
+
+        pygame.draw.rect(screen, (7, 9, 17), rect.move(0, 4), border_radius=13)
+        pygame.draw.rect(screen, bg, rect, border_radius=13)
+        pygame.draw.rect(screen, border, rect, 2 if hovered else 1, border_radius=13)
+        pygame.draw.rect(screen, accent, (rect.x, rect.y+8, 5, rect.height-16),
+                         border_radius=3)
+
+        # Eşya ikonu
+        icon_box = pygame.Rect(rect.x+17, rect.y+13, 50, 50)
+        pygame.draw.rect(screen, (18, 22, 34), icon_box, border_radius=10)
+        pygame.draw.rect(screen, accent, icon_box, 2, border_radius=10)
+        draw_text(screen, icon_letters.get(name, "?"), FONT, accent,
+                  icon_box.center, True)
+
+        draw_text(screen, f"{i+1}. {name}", FONT, WHITE, (rect.x+82, rect.y+12))
+        draw_text(screen, description, SMALL, (174, 182, 199),
+                  (rect.x+83, rect.y+43))
+
+        price_color = GOLD if can_afford else (220, 90, 90)
+        price_box = pygame.Rect(rect.right-126, rect.y+21, 112, 36)
+        pygame.draw.rect(screen, (49, 40, 27) if can_afford else (48, 27, 33),
+                         price_box, border_radius=10)
+        pygame.draw.rect(screen, (132, 102, 53) if can_afford else (125, 60, 65),
+                         price_box, 1, border_radius=10)
+        draw_text(screen, f"{price} G", SMALL, price_color, price_box.center, True)
+
+    draw_text(screen, "SATIN ALMAK ICIN ESYAYA TIKLA  |  1-4: HIZLI SATIN AL",
+              SMALL, (190, 196, 211), (WIDTH//2, 625), True)
+    draw_text(screen, "B veya ESC: KAPAT", SMALL, GOLD, (WIDTH//2, 657), True)
+
+
+# ==================================================
+# DEMIRCI / EKIPMAN GELISTIRME
+# ==================================================
+def forge_weapon_cost():
+    return 80 + player["weapon_level"] * 70
+
+
+def forge_armor_cost():
+    return 100 + player["armor_level"] * 75
+
+
+def forge_weapon():
+    global gold
+    if player["weapon_level"] >= 5:
+        add_float(player["x"], player["y"]-30, "MAKSIMUM SEVIYE!", GOLD)
+        return
+    cost = forge_weapon_cost()
+    if gold < cost:
+        add_float(player["x"], player["y"]-30, "YETERSIZ ALTIN!", RED)
+        return
+    gold -= cost
+    player["weapon_level"] += 1
+    player["damage"] += 5
+    add_particles(player["x"], player["y"], (255, 170, 65), 22)
+    add_float(player["x"], player["y"]-35, "SILAH +1  /  +5 HASAR", GOLD)
+
+
+def forge_armor():
+    global gold
+    if player["armor_level"] >= 5:
+        add_float(player["x"], player["y"]-30, "MAKSIMUM SEVIYE!", GOLD)
+        return
+    cost = forge_armor_cost()
+    if gold < cost:
+        add_float(player["x"], player["y"]-30, "YETERSIZ ALTIN!", RED)
+        return
+    gold -= cost
+    player["armor_level"] += 1
+    player["armor"] += 2
+    add_particles(player["x"], player["y"], (95, 170, 255), 22)
+    add_float(player["x"], player["y"]-35, "ZIRH +1  /  +2 ZIRH", BLUE)
+
+
+def forge_weapon_button():
+    return pygame.Rect(330, 345, 440, 76)
+
+
+def forge_armor_button():
+    return pygame.Rect(330, 465, 440, 76)
+
+
+def draw_forge():
+    overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+    overlay.fill((5, 7, 15, 230))
+    screen.blit(overlay, (0, 0))
+
+    panel = pygame.Rect(240, 65, 620, 620)
+    pygame.draw.rect(screen, (17, 20, 32), panel, border_radius=22)
+    pygame.draw.rect(screen, (133, 91, 48), panel, 3, border_radius=22)
+    pygame.draw.rect(screen, (48, 52, 68), panel.inflate(-16, -16), 1, border_radius=17)
+
+    draw_text(screen, "THE BLACKSMITH", BIG, GOLD, (WIDTH//2, 118), True)
+    draw_text(screen, "Gucunu arttir. Zindanin en tehlikeli dusmanlarina hazirlan.",
+              SMALL, (180, 188, 205), (WIDTH//2, 160), True)
+
+    # Örs ve çekiç simgesi
+    anvil = pygame.Rect(510, 190, 80, 34)
+    pygame.draw.rect(screen, (105, 116, 135), anvil, border_radius=7)
+    pygame.draw.rect(screen, (185, 195, 210), (525, 180, 50, 12), border_radius=5)
+    pygame.draw.polygon(screen, (80, 90, 110),
+                        [(520, 224), (580, 224), (595, 240), (505, 240)])
+    for i in range(5):
+        pygame.draw.circle(screen, (255, 170, 65),
+                           (550 + (i-2)*17, 260 - abs(i-2)*5), 3)
+
+    # Silah geliştirme kartı
+    mouse = pygame.mouse.get_pos()
+    weapon_rect = forge_weapon_button()
+    weapon_hover = weapon_rect.collidepoint(mouse)
+    weapon_max = player["weapon_level"] >= 5
+    weapon_cost = forge_weapon_cost()
+    weapon_afford = gold >= weapon_cost
+    pygame.draw.rect(screen, (45, 39, 34) if weapon_hover else (29, 34, 48),
+                     weapon_rect, border_radius=13)
+    pygame.draw.rect(screen, (220, 155, 70) if weapon_hover else (105, 88, 65),
+                     weapon_rect, 2, border_radius=13)
+    draw_text(screen, f"SILAH GELISTIR  |  SEVIYE {player['weapon_level']}/5",
+              FONT, (255, 210, 135), (weapon_rect.x+20, weapon_rect.y+12))
+    weapon_label = "MAKSIMUM SEVIYE" if weapon_max else f"+5 HASAR  •  {weapon_cost} GOLD"
+    weapon_color = GOLD if weapon_max or weapon_afford else (225, 95, 95)
+    draw_text(screen, weapon_label, SMALL, weapon_color,
+              (weapon_rect.x+20, weapon_rect.y+46))
+
+    # Zırh geliştirme kartı
+    armor_rect = forge_armor_button()
+    armor_hover = armor_rect.collidepoint(mouse)
+    armor_max = player["armor_level"] >= 5
+    armor_cost = forge_armor_cost()
+    armor_afford = gold >= armor_cost
+    pygame.draw.rect(screen, (38, 45, 57) if armor_hover else (29, 34, 48),
+                     armor_rect, border_radius=13)
+    pygame.draw.rect(screen, (105, 160, 220) if armor_hover else (72, 99, 130),
+                     armor_rect, 2, border_radius=13)
+    draw_text(screen, f"ZIRH GELISTIR  |  SEVIYE {player['armor_level']}/5",
+              FONT, (160, 205, 255), (armor_rect.x+20, armor_rect.y+12))
+    armor_label = "MAKSIMUM SEVIYE" if armor_max else f"+2 ZIRH  •  {armor_cost} GOLD"
+    armor_color = BLUE if armor_max or armor_afford else (225, 95, 95)
+    draw_text(screen, armor_label, SMALL, armor_color,
+              (armor_rect.x+20, armor_rect.y+46))
+
+    draw_text(screen, f"MEVCUT HASAR: {player['damage']}", FONT, WHITE,
+              (WIDTH//2, 570), True)
+    draw_text(screen, f"MEVCUT ZIRH: {player['armor']}", FONT, WHITE,
+              (WIDTH//2, 605), True)
+    draw_text(screen, "F veya ESC: KAPAT", SMALL, GOLD,
+              (WIDTH//2, 650), True)
+
+
+# ==================================================
+# INVENTORY
+# ==================================================
+def inventory_slot_rect(index):
+    start_x, start_y = 315, 195
+    slot_size, gap = 55, 10
+    col, row = index % 6, index // 6
+    return pygame.Rect(start_x+col*(slot_size+gap), start_y+row*(slot_size+gap), slot_size, slot_size)
+
+
+def draw_item_icon(item, rect, alpha=255):
+    if not item:
+        return
+    icons = {"Health Potion":"P", "Iron Sword":"S", "Steel Shield":"D", "Speed Potion":"V"}
+    rarity = item.get("rarity", "Common")
+    color = RARITY_DATA.get(rarity, RARITY_DATA["Common"])["color"]
+    pygame.draw.rect(screen, color, rect, 3, border_radius=7)
+    icon_surface = BIG.render(icons.get(item["name"], "?"), True, color)
+    icon_surface.set_alpha(alpha)
+    screen.blit(icon_surface, icon_surface.get_rect(center=rect.center))
+    if item["amount"] > 1:
+        amount_surface = SMALL.render(str(item["amount"]), True, WHITE)
+        amount_surface.set_alpha(alpha)
+        screen.blit(amount_surface, (rect.right-17, rect.bottom-19))
+
+
+def draw_inventory():
+    overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+    overlay.fill((0,0,0,210))
+    screen.blit(overlay,(0,0))
+    panel=pygame.Rect(280,65,540,625)
+    pygame.draw.rect(screen,(27,29,42),panel,border_radius=12)
+    pygame.draw.rect(screen,(110,100,80),panel,2,border_radius=12)
+    draw_text(screen,"INVENTORY",BIG,GOLD,(WIDTH//2,110),True)
+    draw_text(screen,f"GOLD: {gold}",FONT,GOLD,(WIDTH//2,155),True)
+    for i in range(24):
+        rect=inventory_slot_rect(i)
+        pygame.draw.rect(screen,(48,48,62),rect,border_radius=7)
+        pygame.draw.rect(screen,(105,105,120),rect,2,border_radius=7)
+        if inventory[i] and i != drag_slot:
+            draw_item_icon(inventory[i],rect)
+        draw_text(screen,str(i+1) if i<9 else "",SMALL,(180,180,190),(rect.x+3,rect.y+3))
+    if drag_slot is not None and inventory[drag_slot]:
+        mx,my=pygame.mouse.get_pos()
+        draw_item_icon(inventory[drag_slot],pygame.Rect(mx-27,my-27,55,55),210)
+    draw_text(screen,"ESYALARI SURUKLE VE BASKA SLOTA BIRAK",SMALL,WHITE,(WIDTH//2,540),True)
+    draw_text(screen,"KULLANMAK ICIN ESYAYA AYNI YERDE TIKLA",SMALL,(190,190,205),(WIDTH//2,565),True)
+    draw_text(screen,"I KAPAT",SMALL,GOLD,(WIDTH//2,595),True)
+    x=295
+    for rarity,data in RARITY_DATA.items():
+        draw_text(screen,rarity,SMALL,data["color"],(x,635))
+        x+=102
+
+
+def inventory_mouse_down(pos):
+    global drag_slot, drag_start_pos
+    for i in range(24):
+        if inventory_slot_rect(i).collidepoint(pos):
+            if inventory[i] is not None:
+                drag_slot=i
+                drag_start_pos=pos
+            return
+
+
+def inventory_mouse_up(pos):
+    global drag_slot, drag_start_pos
+    if drag_slot is None:
+        return
+    source_index=drag_slot
+    target_index=None
+    for i in range(24):
+        if inventory_slot_rect(i).collidepoint(pos):
+            target_index=i
+            break
+    moved=(drag_start_pos is not None and math.hypot(pos[0]-drag_start_pos[0],pos[1]-drag_start_pos[1])>8)
+    if moved and target_index is not None and target_index != source_index:
+        inventory[source_index],inventory[target_index]=inventory[target_index],inventory[source_index]
+    elif not moved and target_index == source_index:
+        use_item(source_index)
+    drag_slot=None
+    drag_start_pos=None
+
+
+def inventory_click(pos):
+    inventory_mouse_down(pos)
+
+
+# ==================================================
+# HUD
+# ==================================================
+def draw_hud():
+    pygame.draw.rect(screen,(22,23,34),(20,20,300,190),border_radius=10)
+    draw_text(screen,"HERO STATUS",FONT,GOLD,(40,32))
+    draw_text(screen,"HP",SMALL,WHITE,(40,72))
+    draw_bar(screen,80,75,185,14,player["hp"],player["max_hp"],GREEN)
+    draw_text(screen,f"GOLD: {gold}",SMALL,GOLD,(40,105))
+    draw_text(screen,f"KILLS: {kills}",SMALL,WHITE,(155,105))
+    draw_text(screen,f"DMG: {player['damage']}  LVL: {player['level']}",SMALL,WHITE,(40,137))
+    draw_bar(screen,40,165,225,7,player["xp"],player["xp_next"],(90,160,245))
+    ability_name=CLASSES[selected_class]["ability"] if selected_class else "Dönen Kılıç"
+    cd=player["ability_cooldown"]
+    ability_label=f"Q: {ability_name}" if cd<=0 else f"Q: {ability_name} ({cd:.1f}s)"
+    draw_text(screen,ability_label,SMALL,CLASSES[selected_class]["color"],(40,185))
+    draw_text(screen,f"CLASS: {selected_class or 'Savaşçı'}",SMALL,WHITE,(WIDTH//2,25),True)
+    draw_text(screen,f"QUEST: {player['quest_kills']}/{player['quest_goal']} KILLS",SMALL,(170,210,255),(WIDTH//2,HEIGHT-30),True)
+    draw_text(screen,"SPACE: DASH",SMALL,(130,190,255),(WIDTH-135,75))
+    draw_text(screen,"B: MARKET",SMALL,GOLD,(WIDTH-125,25))
+    draw_text(screen,"I: INVENTORY",SMALL,GOLD,(WIDTH-145,50))
+    mini=pygame.Rect(WIDTH-150,HEIGHT-125,125,95)
+    pygame.draw.rect(screen,(15,17,25),mini,border_radius=6)
+    pygame.draw.rect(screen,(115,115,135),mini,2,border_radius=6)
+    for enemy in enemies:
+        ex=mini.x+int((enemy["x"]/WIDTH)*mini.width)
+        ey=mini.y+int((enemy["y"]/HEIGHT)*mini.height)
+        pygame.draw.circle(screen,(230,75,75),(ex,ey),3)
+    px=mini.x+int((player["x"]/WIDTH)*mini.width)
+    py=mini.y+int((player["y"]/HEIGHT)*mini.height)
+    pygame.draw.circle(screen,CLASSES[selected_class]["color"],(px,py),4)
+    if boss_active:
+        draw_text(screen,"BOSS BATTLE",FONT,(220,100,255),(WIDTH//2,55),True)
+
+
+# ==================================================
+# KARAKTER SEÇİM EKRANI
+# ==================================================
+CLASS_CARDS={
+    "Savaşçı":pygame.Rect(90,260,280,330),
+    "Büyücü":pygame.Rect(410,260,280,330),
+    "Suikastçı":pygame.Rect(730,260,280,330)
+}
+
+
+def draw_class_select():
+    screen.fill((12,14,25))
+    draw_text(screen,"CHOOSE YOUR HERO",BIG,GOLD,(WIDTH//2,100),True)
+    draw_text(screen,"Bir karakter seç ve zindana gir!",FONT,WHITE,(WIDTH//2,165),True)
+    mouse=pygame.mouse.get_pos()
+    for name,rect in CLASS_CARDS.items():
+        data=CLASSES[name]
+        hovered=rect.collidepoint(mouse)
+        border=data["color"]
+        pygame.draw.rect(screen,(48,49,68) if hovered else (29,31,47),rect,border_radius=16)
+        pygame.draw.rect(screen,border,rect,3,border_radius=16)
+        cx,cy=rect.centerx,rect.y+95
+        pygame.draw.circle(screen,border,(cx,cy),43)
+        pygame.draw.circle(screen,(20,22,35),(cx,cy),32)
+        if name=="Savaşçı":
+            pygame.draw.line(screen,(220,225,240),(cx-20,cy+20),(cx+20,cy-20),8)
+            pygame.draw.circle(screen,GOLD,(cx,cy),8)
+        elif name=="Büyücü":
+            pygame.draw.circle(screen,(190,125,255),(cx,cy),17)
+            pygame.draw.circle(screen,(235,210,255),(cx,cy),7)
+        else:
+            pygame.draw.polygon(screen,(80,230,155),[(cx,cy-24),(cx+20,cy+18),(cx,cy+9),(cx-20,cy+18)])
+        draw_text(screen,name,FONT,border,(cx,rect.y+165),True)
+        draw_text(screen,data["description"],SMALL,WHITE,(cx,rect.y+215),True)
+        draw_text(screen,f"HP: {data['hp']}",SMALL,GREEN,(cx,rect.y+250),True)
+        draw_text(screen,f"HIZ: {data['speed']}",SMALL,BLUE,(cx,rect.y+275),True)
+        draw_text(screen,f"HASAR: {data['damage']}",SMALL,GOLD,(cx,rect.y+300),True)
+        draw_text(screen,f"Q: {data['ability']}",SMALL,border,(cx,rect.y+320),True)
+    draw_text(screen,"KARAKTERİNİ SEÇMEK İÇİN KARTINA TIKLA",FONT,WHITE,(WIDTH//2,660),True)
+
+
+# ==================================================
+# OYUNU BAŞLAT
+# ==================================================
+reset_game()
+running=True
+
+while running:
+    dt=min(clock.tick(FPS)/1000,0.05)
+
+    for event in pygame.event.get():
+        if event.type==pygame.QUIT:
+            running=False
+
+        if class_selecting:
+            if event.type==pygame.MOUSEBUTTONDOWN and event.button==1:
+                for name,rect in CLASS_CARDS.items():
+                    if rect.collidepoint(event.pos):
+                        selected_class=name
+                        reset_game()
+                        class_selecting=False
+                        break
+            continue
+
+        if event.type==pygame.KEYDOWN:
+            if game_over:
+                if event.key==pygame.K_r:
+                    reset_game()
+            else:
+                if event.key==pygame.K_ESCAPE:
+                    player["shop"]=False
+                    player["inventory_open"]=False
+                    player["forge"]=False
+                elif event.key==pygame.K_f:
+                    player["forge"]=not player["forge"]
+                    player["shop"]=False
+                    player["inventory_open"]=False
+                elif event.key==pygame.K_q:
+                    cast_ability()
+                elif event.key==pygame.K_b:
+                    player["shop"]=not player["shop"]
+                    player["inventory_open"]=False
+                    player["forge"]=False
+                elif event.key==pygame.K_i:
+                    player["inventory_open"]=not player["inventory_open"]
+                    player["shop"]=False
+                    player["forge"]=False
+                elif event.key==pygame.K_SPACE and not player["shop"] and not player["inventory_open"]:
+                    if player["dash_cooldown"]<=0:
+                        player["dash_timer"]=0.18
+                        player["dash_cooldown"]=1.25
+                        add_particles(player["x"],player["y"],BLUE,8)
+                elif player["shop"]:
+                    if event.key in (pygame.K_1,pygame.K_2,pygame.K_3,pygame.K_4):
+                        buy_item(int(event.unicode)-1)
+
+        if event.type==pygame.MOUSEBUTTONDOWN:
+            if event.button==1 and not game_over:
+                if player["inventory_open"]:
+                    inventory_click(event.pos)
+                elif player["shop"]:
+                    for shop_index in range(len(SHOP_ITEMS)):
+                        if shop_item_rect(shop_index).collidepoint(event.pos):
+                            buy_item(shop_index)
+                            break
+                elif player["forge"]:
+                    if forge_weapon_button().collidepoint(event.pos):
+                        forge_weapon()
+                    elif forge_armor_button().collidepoint(event.pos):
+                        forge_armor()
+                else:
+                    attack()
+
+        if event.type==pygame.MOUSEBUTTONUP:
+            if event.button==1 and player["inventory_open"] and not game_over:
+                inventory_mouse_up(event.pos)
+
+    paused=(class_selecting or player["shop"] or player["inventory_open"] or player["forge"] or game_over)
+
+    if not paused:
+        keys=pygame.key.get_pressed()
+        movement=pygame.Vector2(0,0)
+        if keys[pygame.K_w] or keys[pygame.K_UP]:
+            movement.y-=1
+        if keys[pygame.K_s] or keys[pygame.K_DOWN]:
+            movement.y+=1
+        if keys[pygame.K_a] or keys[pygame.K_LEFT]:
+            movement.x-=1
+        if keys[pygame.K_d] or keys[pygame.K_RIGHT]:
+            movement.x+=1
+        player["moving"]=movement.length()>0
+        if player["moving"]:
+            movement=movement.normalize()
+            player["walk_time"]+=dt*12
+            dash_multiplier=3.0 if player["dash_timer"]>0 else 1.0
+            player["x"]+=movement.x*player["speed"]*dash_multiplier*dt
+            player["y"]+=movement.y*player["speed"]*dash_multiplier*dt
+            if abs(movement.x)>abs(movement.y):
+                player["facing"]=pygame.Vector2(1 if movement.x>0 else -1,0)
+            else:
+                player["facing"]=pygame.Vector2(0,1 if movement.y>0 else -1)
+        else:
+            player["walk_time"]=0
+        player["x"]=max(45,min(WIDTH-45,player["x"]))
+        player["y"]=max(45,min(HEIGHT-45,player["y"]))
+        player["attack_timer"]=max(0,player["attack_timer"]-dt)
+        player["attack_anim"]=max(0,player["attack_anim"]-dt)
+        player["invincible"]=max(0,player["invincible"]-dt)
+        player["dash_timer"]=max(0,player["dash_timer"]-dt)
+        player["dash_cooldown"]=max(0,player["dash_cooldown"]-dt)
+        player["ability_cooldown"]=max(0,player["ability_cooldown"]-dt)
+        player["ability_anim"]=max(0,player.get("ability_anim",0)-dt)
+
+        spawn_timer+=dt
+        if spawn_timer>=2.5 and len(enemies)<8 and not boss_active:
+            spawn_enemy()
+            spawn_timer=0
+        if kills>=8 and not boss_spawned:
+            spawn_enemy(True)
+            boss_active=True
+            boss_spawned=True
+        update_enemies(dt)
+
+        for coin in coins[:]:
+            distance=math.hypot(player["x"]-coin["x"],player["y"]-coin["y"])
+            if distance<35:
+                if "value" in coin:
+                    gold+=coin["value"]
+                    add_float(coin["x"],coin["y"],"+5 GOLD",GOLD)
+                elif "item" in coin:
+                    if add_item(coin["item"]):
+                        add_float(coin["x"],coin["y"],"POTION!",GREEN)
+                coins.remove(coin)
+
+        for chest in chests[:]:
+            distance=math.hypot(player["x"]-chest["x"],player["y"]-chest["y"])
+            if distance<42:
+                open_chest(chest)
+                chests.remove(chest)
+
+        if player["hp"]<=0:
+            player["hp"]=0
+            game_over=True
+    else:
+        player["moving"]=False
+
+    if class_selecting:
+        draw_class_select()
+        pygame.display.flip()
+        continue
+
+    update_effects(dt)
+    shake=max(0,shake-30*dt)
+    offset_x=offset_y=0
+    if shake>=1:
+        offset_x=random.randint(-int(shake),int(shake))
+        offset_y=random.randint(-int(shake),int(shake))
+
+    world=pygame.Surface((WIDTH,HEIGHT))
+    old_screen=screen
+    screen=world
+    draw_world()
+
+    for coin in coins:
+        x,y=int(coin["x"]),int(coin["y"])
+        if "value" in coin:
+            pygame.draw.circle(screen,GOLD,(x,y),9)
+            pygame.draw.circle(screen,(255,235,150),(x,y),5)
+        else:
+            pygame.draw.circle(screen,GREEN,(x,y),9)
+
+    for chest in chests:
+        cx,cy=int(chest["x"]),int(chest["y"])
+        pygame.draw.rect(screen,(105,65,28),(cx-13,cy-9,26,19),border_radius=3)
+        pygame.draw.rect(screen,GOLD,(cx-13,cy-9,26,19),2,border_radius=3)
+        pygame.draw.rect(screen,(235,195,90),(cx-3,cy-3,6,8))
+
+    update_magic_projectiles(dt)
+    draw_enemies()
+    draw_player()
+    draw_effects()
+    draw_hud()
+
+    if player["shop"] and not game_over:
+        draw_shop()
+    if player["inventory_open"] and not game_over:
+        draw_inventory()
+    if player["forge"] and not game_over:
+        draw_forge()
+
+    if game_over:
+        overlay=pygame.Surface((WIDTH,HEIGHT),pygame.SRCALPHA)
+        overlay.fill((0,0,0,210))
+        screen.blit(overlay,(0,0))
+        draw_text(screen,"YOU DIED",BIG,RED,(WIDTH//2,300),True)
+        draw_text(screen,f"KILLS: {kills}  GOLD: {gold}",FONT,GOLD,(WIDTH//2,375),True)
+        draw_text(screen,"PRESS R TO PLAY AGAIN",FONT,WHITE,(WIDTH//2,445),True)
+
+    old_screen.blit(world,(offset_x,offset_y))
+    screen=old_screen
+    pygame.display.flip()
+
+pygame.quit()
